@@ -1,4 +1,5 @@
 require "yaml"
+require "dotenv"
 
 module TypedEnvConfig
   VERSION = "0.1.0"
@@ -13,14 +14,24 @@ module TypedEnvConfig
 
   @values = Hash(String, Nil | Bool | Float32 | Float64 | Int32 | Int64 | String).new
   @@default_values = {} of String => Nil | Bool | Float32 | Float64 | Int32 | Int64 | String
+  @@env_keys = {} of String => String
+  @@field_types = {} of String => String
 
   # define a field
-  macro field(decl, default)
+  macro field(decl, default, envvar = nil)
     {% if decl.var.stringify.ends_with?("?") %}
       {% decl.raise "You cannot define a setting ending with '?' like `#{decl.var}'" %}
     {% end %}
 
     @@default_values[{{ decl.var.stringify }}] = {{ default }}
+
+    {% if envvar %}
+      @@env_keys[{{ decl.var.stringify }}] = {{ envvar }}
+    {% else %}
+      @@env_keys[{{ decl.var.stringify }}] = {{ decl.var.stringify.upcase }}
+    {% end %}
+
+    @@field_types[{{ decl.var.stringify }}] = {{ decl.type.stringify }}
 
     def {{ decl.var }}=(value : {{ decl.type }})
       key = {{ decl.var.stringify }}
@@ -33,6 +44,11 @@ module TypedEnvConfig
 
       if @values.has_key?(key)
         val = @values[key]
+
+        if val.is_a?({{ decl.type }})
+          return val
+        end
+
         {% if decl.type.stringify == "Bool" %}
           val == "true" || val == "True" || val == "TRUE" ||
           val == "y" || val == "Y" || val == "yes" || val == "Yes" || val == "YES" ||
@@ -46,7 +62,7 @@ module TypedEnvConfig
         {% elsif decl.type.stringify == "Float64" %}
           Float64.new(val.to_s)
         {% else %}
-          val.as({{ decl.type }})
+          val.to_s
         {% end %}
       else
         @@default_values[key].as({{ decl.type }})
@@ -77,6 +93,58 @@ module TypedEnvConfig
 
   def load_from_yaml(yaml : YAML::Any, environment : String)
     assign_values_from_yaml(yaml[environment], "")
+  end
+
+  def load_from_env!
+    @@env_keys.each do |field_name, env_var|
+      if ENV.has_key?(env_var)
+        val = ENV[env_var]
+        type = @@field_types[field_name]
+
+        case type
+        when "Int32"
+          begin
+            @values[field_name] = val.to_i32
+          rescue
+            raise LoadError.new("Environment variable #{env_var} has invalid value '#{val}' for type Int32")
+          end
+        when "Int64"
+          begin
+            @values[field_name] = val.to_i64
+          rescue
+            raise LoadError.new("Environment variable #{env_var} has invalid value '#{val}' for type Int64")
+          end
+        when "Float32"
+          begin
+            @values[field_name] = val.to_f32
+          rescue
+            raise LoadError.new("Environment variable #{env_var} has invalid value '#{val}' for type Float32")
+          end
+        when "Float64"
+          begin
+            @values[field_name] = val.to_f64
+          rescue
+            raise LoadError.new("Environment variable #{env_var} has invalid value '#{val}' for type Float64")
+          end
+        when "Bool"
+          if ["0", "F", "false", "no", "NO", "", "FALSE"].includes?(val)
+            @values[field_name] = false
+          else
+            @values[field_name] = true
+          end
+        when "String"
+          @values[field_name] = val
+        end
+      end
+    end
+  end
+
+  def self.load_env_file(filename : String = ".env", override_keys : Bool = false) : Hash(String, String)
+    begin
+      Dotenv.load(filename, override_keys)
+    rescue ex
+      raise LoadError.new("Error loading env file #{filename}: #{ex.message}")
+    end
   end
 
   private def assign_values_from_yaml(yaml : YAML::Any, prefix = "")
