@@ -86,27 +86,50 @@ You can load configuration values from environment variables, which is particula
 
 ```crystal
 config = AppSettings.load_from_yaml_file!("config/app_settings.yml", "development")
-config.load_from_env! # Override with values from environment variables
+config.load_from_env!
+config.load_from_env
 ```
 
-### Loading environment files
+Note: Use `load_from_env!` to raise on conversion errors; use `load_from_env` for a non-raising boolean result.
 
-`typed_env_config` includes a minimal `.env` loader so you can populate `ENV` from a file before calling `load_from_env!`. By default the loader will not overwrite existing `ENV` keys (so system/CI values keep precedence). Pass `true` as the second argument (or `override_keys: true`) to force replacing existing values.
+### Loading from Environment Files
+
+This shard is self-contained and includes a built-in parser for `.env`-style files. Use the instance-level API to parse a file and load values into a single config instance.
+
+Examples:
 
 ```crystal
 require "typed_env_config"
 
-# Default: does not override existing ENV values
-TypedEnvConfig.load_env_file(".env")
+class AppSettings
+  include TypedEnvConfig
 
-# Force override of existing ENV values
-TypedEnvConfig.load_env_file(".env", true)
-# or
-TypedEnvConfig.load_env_file(filename: ".env", override_keys: true)
+  field ligo_app_cors_whitelist : String, default: ""
+  field small_number : Int32, default: 0
+  field outwardly_inherited : Bool, default: false
+end
 
 config = AppSettings.new
+config.load_from_env_file!("spec/fixtures/.env_example")
+puts config.ligo_app_cors_whitelist
+
+ok = config.load_from_env_file("spec/fixtures/.env_example")
+
 config.load_from_env!
 ```
+
+You can also call these methods with no arguments to read the `.env` file in the project root:
+
+```crystal
+config = AppSettings.new
+config.load_from_env_file!
+config.load_from_env_file
+```
+
+Note: Calling without an argument reads `./.env`. The bang variant raises on error; the non-bang variant returns a boolean.
+
+Notes:
+- Parser supports inline comments (e.g. `KEY=val # comment`), quoted values and simple escape sequences in double quotes.
 
 ### How Environment Variable Loading Works
 
@@ -124,16 +147,18 @@ When you call `load_from_env!`, the library will:
 ### Type Conversion Examples
 
 ```crystal
-ENV["LIGO_APP_CORS_WHITELIST"] = "https://example.com"  # → String
+ENV["LIGO_APP_CORS_WHITELIST"] = "https://example.com"
 
-ENV["DATABASE_PORT"] = "5432"                           # → Int32: 5432
-ENV["MAX_CONNECTIONS"] = "9223372036854775807"          # → Int64: 9223372036854775807
+ENV["DATABASE_PORT"] = "5432"
+ENV["MAX_CONNECTIONS"] = "9223372036854775807"
 
-ENV["TIMEOUT_SECONDS"] = "3.14"                        # → Float32: 3.14_f32
-ENV["PRECISION_VALUE"] = "3.141592653589793"           # → Float64: 3.141592653589793
+ENV["TIMEOUT_SECONDS"] = "3.14"
+ENV["PRECISION_VALUE"] = "3.141592653589793"
 
-ENV["ENABLE_LOGGING"] = "true"                         # → Bool: true
+ENV["ENABLE_LOGGING"] = "true"
 ```
+
+Note: These values map to the types listed above (String, Int32, Int64, Float32, Float64, Bool).
 
 ### Boolean Conversion
 
@@ -153,13 +178,15 @@ For `Bool` fields, environment variable values are converted according to these 
 * Any other non-empty string (e.g., `"foo"`, `"bar"`)
 
 ```crystal
-ENV["ENABLE_DEBUG"] = "true"    # → true
-ENV["ENABLE_DEBUG"] = "1"       # → true
-ENV["ENABLE_DEBUG"] = "foo"     # → true
-ENV["ENABLE_DEBUG"] = "false"   # → false
-ENV["ENABLE_DEBUG"] = "0"       # → false
-ENV["ENABLE_DEBUG"] = ""        # → false
+ENV["ENABLE_DEBUG"] = "true"
+ENV["ENABLE_DEBUG"] = "1"
+ENV["ENABLE_DEBUG"] = "foo"
+ENV["ENABLE_DEBUG"] = "false"
+ENV["ENABLE_DEBUG"] = "0"
+ENV["ENABLE_DEBUG"] = ""
 ```
+
+Note: Strings `"0"`, `"F"`, `"false"`, `"no"`, `"NO"`, `""`, and `"FALSE"` convert to `false`. All other non-empty strings convert to `true`.
 
 ### Custom Environment Variable Names
 
@@ -169,16 +196,13 @@ By default, environment variable names are automatically generated from field na
 class AppSettings
   include TypedEnvConfig
 
-  # Default: looks for LIGO_APP_CORS_WHITELIST
   field ligo_app_cors_whitelist : String, default: ""
-
-  # Custom: looks for LIGO_CORS_WHITELIST instead
   field cors_whitelist : String, default: "", envvar: "LIGO_CORS_WHITELIST"
-
-  # Custom: looks for PORT instead of DATABASE_PORT
   field database_port : Int32, default: 5432, envvar: "PORT"
 end
 ```
+
+Note: Use the `envvar` option to specify a custom environment variable name for a field.
 
 ### Error Handling
 
@@ -196,9 +220,11 @@ config = AppSettings.new
 begin
   config.load_from_env!
 rescue TypedEnvConfig::LoadError => e
-  puts e.message  # "Environment variable PORT has invalid value 'invalid_number' for type Int32"
+  puts e.message
 end
 ```
+
+Note: `load_from_env!` raises `TypedEnvConfig::LoadError` on conversion errors with a descriptive message.
 
 This fail-fast approach ensures that configuration errors are caught early rather than causing runtime issues later in your application.
 

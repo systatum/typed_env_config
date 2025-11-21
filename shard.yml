@@ -10,7 +10,3 @@ description: |
 crystal: ~> 1.0
 
 license: MIT
-
-dependencies:
-  dotenv:
-    github: gdotdesign/cr-dotenv

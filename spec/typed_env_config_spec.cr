@@ -263,6 +263,20 @@ describe TypedEnvConfig do
       config.ligo_app_cors_whitelist.should eq("initial_value")
       config.small_number.should eq(42)
     end
+
+    it "loads and returns true on success or false on invalid without raising" do
+      ENV["SMALL_NUMBER"] = "777"
+      config = AppSettings.new
+      config.load_from_env.should eq(true)
+      config.small_number.should eq(777)
+
+      ENV["SMALL_NUMBER"] = "invalid"
+      config2 = AppSettings.new
+      config2.load_from_env.should eq(false)
+      config2.small_number.should eq(0)
+
+      ENV.delete("SMALL_NUMBER")
+    end
   end
 
   context "with custom environment variable name" do
@@ -301,10 +315,84 @@ describe TypedEnvConfig do
     end
   end
 
-  context "with dotenv integration" do
-    it "loads values from .env_example file" do
-      TypedEnvConfig.load_env_file("spec/fixtures/.env_example")
+  context "when .env file parsing" do
+    it "parses various dotenv formats correctly" do
+      config = AppSettings.new
+      input = <<-ENV
+          # a full line comment
+          SIMPLE=bar
+          SPACED =   value with spaces
+          SINGLE='a # b'
+          DOUBLE="line\\nnext"
+          QUOTED_ESC="say \\"hi\\""
+          TRAILING=trailing   # inline comment
+        ENV
 
+      parsed = config.parse_env_string(input)
+
+      parsed["SIMPLE"].should eq("bar")
+      parsed["SPACED"].should eq("value with spaces")
+      parsed["SINGLE"].should eq("a # b")
+      parsed["DOUBLE"].should eq("line\nnext")
+      parsed["QUOTED_ESC"].should eq("say \"hi\"")
+      parsed["TRAILING"].should eq("trailing")
+    end
+
+    it "raises on unterminated quoted value" do
+      config = AppSettings.new
+
+      expect_raises(TypedEnvConfig::LoadError) do
+        config.parse_env_string("BROKEN=\"noend\n")
+      end
+    end
+  end
+
+  context "when .env file loading" do
+    it "loads .env in project root and raises when missing" do
+      File.write(".env", <<-ENV)
+        LIGO_APP_CORS_WHITELIST=dotenv_bang
+        SMALL_NUMBER=123
+        OUTWARDLY_INHERITED=false
+        LIGO_UNDEFINED_KEY=defined_bang
+      ENV
+
+      config = AppSettings.new
+      result = config.load_from_env_file!
+      result.should be_a(AppSettings)
+
+      config.ligo_app_cors_whitelist.should eq("dotenv_bang")
+      config.small_number.should eq(123)
+      config.outwardly_inherited.should eq(false)
+      config.ligo_undefined_key.should eq("defined_bang")
+
+      File.delete(".env") if File.exists?(".env")
+
+      config2 = AppSettings.new
+      expect_raises(TypedEnvConfig::LoadError) do
+        config2.load_from_env_file!
+      end
+    end
+
+    it "loads .env in project root and returns true on success" do
+      File.write(".env", <<-ENV)
+        LIGO_APP_CORS_WHITELIST=dotenv_root
+        SMALL_NUMBER=4242
+        OUTWARDLY_INHERITED=true
+        LIGO_UNDEFINED_KEY=defined_in_root
+      ENV
+
+      config = AppSettings.new
+      config.load_from_env_file.should eq(true)
+
+      config.ligo_app_cors_whitelist.should eq("dotenv_root")
+      config.small_number.should eq(4242)
+      config.outwardly_inherited.should eq(true)
+      config.ligo_undefined_key.should eq("defined_in_root")
+
+      File.delete(".env") if File.exists?(".env")
+    end
+
+    it "loads .env_example file and raises when missing" do
       config = AppSettings.new
 
       config.ligo_app_cors_whitelist.should eq("")
@@ -312,38 +400,50 @@ describe TypedEnvConfig do
       config.outwardly_inherited.should eq(false)
       config.ligo_undefined_key.should eq("undefined")
 
-      config.load_from_env!
+      config.load_from_env_file!("spec/fixtures/.env_example")
 
       config.ligo_app_cors_whitelist.should eq("loaded_from_dotenv")
       config.small_number.should eq(9000)
       config.outwardly_inherited.should eq(true)
       config.ligo_undefined_key.should eq("defined_in_env")
+
+      expect_raises(TypedEnvConfig::LoadError) do
+        config.load_from_env_file!("spec/fixtures/does_not_exist.env")
+      end
     end
 
-    it "does not override existing ENV variables by default" do
-      ENV["LIGO_APP_CORS_WHITELIST"] = "system_value"
-
-      TypedEnvConfig.load_env_file("spec/fixtures/.env_example")
-
+    it "loads .env_example, returns true on success, and does not raise on missing" do
       config = AppSettings.new
-      config.load_from_env!
 
-      config.ligo_app_cors_whitelist.should eq("system_value")
-
-      ENV.delete("LIGO_APP_CORS_WHITELIST")
-    end
-
-    it "overrides existing ENV variables when override flag is true" do
-      ENV["LIGO_APP_CORS_WHITELIST"] = "system_value"
-
-      TypedEnvConfig.load_env_file("spec/fixtures/.env_example", true)
-
-      config = AppSettings.new
-      config.load_from_env!
-
+      result = config.load_from_env_file("spec/fixtures/.env_example")
+      result.should eq(true)
       config.ligo_app_cors_whitelist.should eq("loaded_from_dotenv")
 
-      ENV.delete("LIGO_APP_CORS_WHITELIST")
+      config2 = AppSettings.new
+      config2.load_from_env_file("spec/fixtures/does_not_exist.env").should eq(false)
+    end
+
+    it "does not override existing ENV variables" do
+      ENV["LIGO_APP_CORS_WHITELIST"] = "system_value"
+
+      config = AppSettings.new
+      config.load_from_env_file!("spec/fixtures/.env_example")
+
+      ENV["LIGO_APP_CORS_WHITELIST"].should eq("system_value")
+      config.ligo_app_cors_whitelist.should eq("loaded_from_dotenv")
+    end
+
+    it "does not override default AppSettings variables" do
+      config = AppSettings.new
+      config.load_from_env_file!("spec/fixtures/.env_example")
+
+      config.small_number.should eq(9000)
+      config.outwardly_inherited.should eq(true)
+      config.ligo_undefined_key.should eq("defined_in_env")
+
+      AppSettings.new.small_number.should eq(0_i32)
+      AppSettings.new.outwardly_inherited.should eq(false)
+      AppSettings.new.ligo_undefined_key.should eq("undefined")
     end
   end
 end
